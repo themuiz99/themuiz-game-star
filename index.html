@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Surreal Gravity Explorer - TheMuiZ Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            pointer-events: none;
+            text-shadow: 0 0 10px rgba(255,255,255,0.5);
+            z-index: 10;
+        }
+        #credit {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            color: rgba(255,255,255,0.5);
+            font-family: sans-serif;
+            font-size: 0.9rem;
+            pointer-events: none;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1 class="text-2xl font-bold">Surreal Orbit</h1>
+        <p>คะแนน: <span id="score">0</span></p>
+    </div>
+
+    <div id="credit">
+        Created by : TheMuiZ
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+
+        let width, height;
+        let score = 0;
+        let particles = [];
+        let stars = [];
+        let player = {
+            x: 0,
+            y: 0,
+            vx: 0,
+            vy: 0,
+            radius: 18,
+            color: '#fff'
+        };
+
+        let isPressing = false;
+        let touchX = 0;
+        let hue = 0;
+
+        // --- ระบบเสียง (Audio System) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playSound(freq, type, duration, volume, slide = 0) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            
+            // ทำให้เสียงลากยาวขึ้นและมี Slide ของความถี่
+            if (slide !== 0) {
+                osc.frequency.exponentialRampToValueAtTime(freq + slide, audioCtx.currentTime + duration);
+            }
+            
+            // ปรับระดับความดังให้ดังฟังชัดตามคำขอ (0.8 คือระดับที่ดังชัดเจน)
+            const masterVol = 0.8;
+            gain.gain.setValueAtTime(masterVol * volume, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duration);
+            
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        }
+
+        // สุ่มเสียงเก็บแต้ม 5 เสียง คีย์สูงและลากยาว (High Pitch & Long Tail)
+        function playCollectSoundRandom() {
+            // เลือกคีย์ที่สูงขึ้น (ความถี่สูงกว่าเดิม)
+            const highFreqs = [880.00, 1100.00, 1320.00, 1580.40, 1760.00]; 
+            const selectedFreq = highFreqs[Math.floor(Math.random() * highFreqs.length)];
+            
+            // เพิ่มระยะเวลา (duration) เป็น 0.4 และใส่ slide เพื่อให้เสียงดูพริ้วลากยาว
+            playSound(selectedFreq, 'sine', 0.4, 1.0, 400);
+        }
+
+        function playThrustSound() {
+            // เสียงลมเบาๆ เวลาพุ่ง (ดังเท่ากับเสียงอื่น)
+            if (Math.random() > 0.95) playSound(200 + Math.random() * 100, 'sine', 0.15, 0.4); 
+        }
+
+        // --- จบระบบเสียง ---
+
+        function resize() {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+            if (player.x === 0) {
+                player.x = width / 2;
+                player.y = height / 2;
+            }
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        const handleDown = (x) => {
+            isPressing = true;
+            touchX = x;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        };
+
+        window.addEventListener('mousedown', (e) => handleDown(e.clientX));
+        window.addEventListener('mousemove', (e) => { if (isPressing) touchX = e.clientX; });
+        window.addEventListener('mouseup', () => isPressing = false);
+
+        window.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handleDown(e.touches[0].clientX);
+        }, { passive: false });
+        
+        window.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            touchX = e.touches[0].clientX;
+        }, { passive: false });
+
+        window.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            isPressing = false;
+        }, { passive: false });
+
+        class Particle {
+            constructor(x, y, color, speed) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * speed;
+                this.vy = (Math.random() - 0.5) * speed;
+                this.radius = Math.random() * 4 + 1;
+                this.color = color;
+                this.life = 1;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= 0.015;
+            }
+            draw() {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        class Star {
+            constructor() {
+                this.reset();
+            }
+            reset() {
+                this.x = Math.random() * (width - 60) + 30;
+                this.y = Math.random() * (height - 60) + 30;
+                this.radius = Math.random() * 7 + 4;
+            }
+            draw() {
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = "#fff";
+                ctx.fillStyle = "#fff";
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        for (let i = 0; i < 6; i++) stars.push(new Star());
+
+        function update() {
+            hue += 0.8;
+            ctx.fillStyle = `hsla(${hue}, 40%, 4%, 0.25)`;
+            ctx.fillRect(0, 0, width, height);
+
+            if (isPressing) {
+                player.vy -= 0.95;
+                let dx = touchX - player.x;
+                player.vx += dx * 0.06;
+                playThrustSound();
+            } else {
+                player.vy += 0.95;
+                player.vx += (width / 2 - player.x) * 0.002;
+            }
+            
+            player.vx *= 0.92;
+            player.vy *= 0.95;
+            player.x += player.vx;
+            player.y += player.vy;
+
+            if (player.y > height - player.radius) {
+                player.y = height - player.radius;
+                player.vy *= -0.7;
+            } else if (player.y < player.radius) {
+                player.y = player.radius;
+                player.vy *= -0.7;
+            }
+            if (player.x > width - player.radius) {
+                player.x = width - player.radius;
+                player.vx *= -0.7;
+            } else if (player.x < player.radius) {
+                player.x = player.radius;
+                player.vx *= -0.7;
+            }
+
+            if (Math.hypot(player.vx, player.vy) > 1.5) {
+                particles.push(new Particle(player.x, player.y, `hsl(${hue}, 80%, 60%)`, 3));
+            }
+
+            stars.forEach(star => {
+                star.draw();
+                const dist = Math.hypot(player.x - star.x, player.y - star.y);
+                if (dist < player.radius + star.radius) {
+                    score += 10;
+                    scoreEl.innerText = score;
+                    star.reset();
+                    
+                    // เล่นเสียงเก็บแต้มคีย์สูงแบบลากยาว
+                    playCollectSoundRandom(); 
+                    
+                    for (let i = 0; i < 20; i++) {
+                        particles.push(new Particle(player.x, player.y, `hsl(${hue}, 100%, 80%)`, 10));
+                    }
+                }
+            });
+
+            particles = particles.filter(p => p.life > 0);
+            particles.forEach(p => {
+                p.update();
+                p.draw();
+            });
+
+            ctx.globalAlpha = 1;
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = `hsl(${hue}, 100%, 60%)`;
+            ctx.fillStyle = "#fff";
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            requestAnimationFrame(update);
+        }
+
+        window.onload = update;
+    </script>
+</body>
+</html>
+
+
